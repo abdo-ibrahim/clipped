@@ -2,6 +2,7 @@
   "name": "clipped",
   "version": "1.0.8",
   "description": "Native Linux Clipboard Manager with Real System Integration",
+  "homepage": "https://clipped.com",
   "main": "main.js",
   "author": {
     "name": "Clipped Developer",
@@ -20,12 +21,13 @@
     "start": "electron .",
     "dev": "electron . --dev",
     "build": "electron-builder",
-    "build:linux": "electron-builder --linux"
+    "build:linux": "electron-builder --linux deb"
   },
   "devDependencies": {
     "electron": "^27.0.0",
-    "electron-builder": "^24.6.4"
+    "electron-builder": "^26.0.12"
   },
+  
   "dependencies": {
     "electron-store": "^8.1.0"
   },
@@ -68,14 +70,16 @@
       "category": "Utility",
       "icon": "assets/note.png",
       "desktop": {
-        "Name": "Clipped",
-        "Comment": "Native Linux Clipboard Manager with Real System Integration",
-        "GenericName": "Clipboard Manager",
-        "Keywords": "clipboard;manager;copy;paste;productivity",
-        "StartupNotify": "false",
-        "Terminal": "false",
-        "Categories": "Utility;System;",
-        "Icon": "clipped"
+        "entry": {
+          "Name": "Clipped",
+          "Comment": "Native Linux Clipboard Manager with Real System Integration",
+          "GenericName": "Clipboard Manager",
+          "Keywords": "clipboard;manager;copy;paste;productivity",
+          "StartupNotify": "false",
+          "Terminal": "false",
+          "Categories": "Utility;System;",
+          "Icon": "clipped"
+        }
       },
       "maintainer": "Clipped Developer <dev@clipped.com>",
       "vendor": "Clipped",

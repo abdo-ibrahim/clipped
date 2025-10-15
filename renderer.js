@@ -93,6 +93,28 @@ class NativeClipboardApp {
       });
     }
 
+    // Auto-paste toggle
+    const autoPasteToggle = document.getElementById("autoPasteToggle");
+    if (autoPasteToggle) {
+      // Initialize from store
+      window.clipboardAPI
+        .getAutoPaste()
+        .then((enabled) => {
+          autoPasteToggle.checked = !!enabled;
+        })
+        .catch(() => {
+          autoPasteToggle.checked = true;
+        });
+
+      autoPasteToggle.addEventListener("change", async (e) => {
+        try {
+          await window.clipboardAPI.setAutoPaste(e.target.checked);
+        } catch (err) {
+          console.error("Failed to save auto-paste setting", err);
+        }
+      });
+    }
+
     // Hotkey recording
     this.setupHotkeyRecording();
 
@@ -202,9 +224,7 @@ class NativeClipboardApp {
     let filteredHistory = this.clipboardHistory;
     if (this.searchQuery) {
       try {
-        filteredHistory = await window.clipboardAPI.searchHistory(
-          this.searchQuery
-        );
+        filteredHistory = await window.clipboardAPI.searchHistory(this.searchQuery);
       } catch (error) {
         console.error("Search failed:", error);
       }
@@ -241,9 +261,7 @@ class NativeClipboardApp {
 
   createClipboardItem(item, itemId) {
     const itemDiv = document.createElement("div");
-    itemDiv.className = `clipboard-item ${item.pinned ? "pinned" : ""} ${
-      item.type || "text"
-    }`;
+    itemDiv.className = `clipboard-item ${item.pinned ? "pinned" : ""} ${item.type || "text"}`;
 
     // Format content based on type
     let displayContent;
@@ -252,9 +270,7 @@ class NativeClipboardApp {
     if (item.type === "image") {
       itemDiv.innerHTML = `
         <div class="image-container">
-          <img src="${
-            item.content
-          }" alt="Clipboard Image" class="clipboard-image" />
+          <img src="${item.content}" alt="Clipboard Image" class="clipboard-image" />
         </div>
         <div class="clipboard-actions">
           <button class="menu-btn" title="Options">⋮</button>
@@ -287,9 +303,7 @@ class NativeClipboardApp {
     if (item.type === "image") {
       itemDiv.innerHTML = `
         <div class="image-container">
-          <img src="${
-            item.content
-          }" alt="Clipboard Image" class="clipboard-image" />
+          <img src="${item.content}" alt="Clipboard Image" class="clipboard-image" />
         </div>
         <div class="clipboard-actions">
           <button class="menu-btn" title="Options">⋮</button>
@@ -441,8 +455,7 @@ class NativeClipboardApp {
     if (category === "recent") {
       emojisToShow = this.recentEmojis;
       if (emojisToShow.length === 0) {
-        emojiList.innerHTML =
-          '<div class="emoji-empty"><div class="emoji-empty-text">No recent emojis — Click any emoji to add it to recents</div></div>';
+        emojiList.innerHTML = '<div class="emoji-empty"><div class="emoji-empty-text">No recent emojis — Click any emoji to add it to recents</div></div>';
         return;
       }
     } else {
@@ -1390,10 +1403,7 @@ class NativeClipboardApp {
     try {
       this.recentEmojis = await window.clipboardAPI.addRecentEmoji(emoji);
       // If currently viewing recent emojis and on emoji page, refresh the view
-      if (
-        this.currentEmojiCategory === "recent" &&
-        this.currentPage === "emojiPage"
-      ) {
+      if (this.currentEmojiCategory === "recent" && this.currentPage === "emojiPage") {
         this.renderEmojiPicker("recent");
       }
     } catch (error) {
@@ -1496,11 +1506,7 @@ class NativeClipboardApp {
       this.isRecording = false;
       editBtn.textContent = "Edit";
       editBtn.style.background = "#5faee3";
-      document.removeEventListener(
-        "keydown",
-        this.hotkeyRecordingListener,
-        true
-      );
+      document.removeEventListener("keydown", this.hotkeyRecordingListener, true);
 
       if (this.recordedKeys.length > 0) {
         this.saveHotkey(this.recordedKeys.join(" + "));
@@ -1521,8 +1527,7 @@ class NativeClipboardApp {
       if (settingsInfo) {
         settingsInfo.textContent = currentHotkey || "Super + V";
       }
-      document.getElementById("hotkeyInput").value =
-        currentHotkey || "Super + V";
+      document.getElementById("hotkeyInput").value = currentHotkey || "Super + V";
     } catch (error) {
       console.error("Failed to load current hotkey:", error);
     }

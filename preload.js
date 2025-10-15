@@ -31,6 +31,10 @@ contextBridge.exposeInMainWorld("clipboardAPI", {
   getCurrentHotkey: () => ipcRenderer.invoke("get-current-hotkey"),
   setHotkey: (hotkeyString) => ipcRenderer.invoke("set-hotkey", hotkeyString),
 
+  // Auto paste setting
+  getAutoPaste: () => ipcRenderer.invoke("get-auto-paste"),
+  setAutoPaste: (enabled) => ipcRenderer.invoke("set-auto-paste", enabled),
+
   // Event listeners
   onClipboardUpdated: (callback) => {
     ipcRenderer.on("clipboard-updated", (event, history) => callback(history));

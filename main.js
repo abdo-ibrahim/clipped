@@ -1,26 +1,21 @@
-const {
-  app,
-  BrowserWindow,
-  Tray,
-  Menu,
-  globalShortcut,
-  ipcMain,
-  clipboard,
-  nativeImage,
-} = require("electron");
+const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, clipboard, nativeImage } = require("electron");
 const { exec } = require("child_process");
 const path = require("path");
 const Store = require("electron-store");
 
 // --- Helpers ---------------------------------------------------------------
 // Detect session type (Wayland vs X11)
-const isWaylandSession = () =>
-  process.env.XDG_SESSION_TYPE === "wayland" || !!process.env.WAYLAND_DISPLAY;
+const isWaylandSession = () => process.env.XDG_SESSION_TYPE === "wayland" || !!process.env.WAYLAND_DISPLAY;
 
 // Very small shell-escape for passing text safely to commands
 function shellEscape(str) {
   if (str == null) return "''";
   return `'${String(str).replace(/'/g, "'\\''")}'`;
+}
+
+// Check if a command/binary exists on PATH
+function hasCommand(cmd, cb) {
+  exec(`command -v ${cmd} >/dev/null 2>&1`, (err) => cb(!err));
 }
 
 // Try a list of shell commands in order until one succeeds (exit code 0)
@@ -35,6 +30,22 @@ function tryCommandsSequentially(commands, cb) {
   });
 }
 
+// On X11, get active window title
+function getWindowNameX11(windowId, cb) {
+  if (!windowId) return cb(null, "");
+  exec(`xdotool getwindowname ${windowId}`, { timeout: 1000 }, (err, out) => {
+    if (err) return cb(err, "");
+    cb(null, (out || "").trim());
+  });
+}
+
+// Terminals typically require Ctrl+Shift+V to paste
+function inferPasteComboByTitle(title) {
+  if (!title) return "ctrl+v";
+  const terminalLike = /terminal|alacritty|konsole|xterm|tilix|terminator|kitty|hyper|wezterm|urxvt|st/i;
+  return terminalLike.test(title) ? "ctrl+shift+v" : "ctrl+v";
+}
+
 // Storage for clipboard history
 const store = new Store({
   defaults: {
@@ -42,6 +53,9 @@ const store = new Store({
     maxItems: 50,
     recentEmojis: [],
     hotkey: "Super+V",
+    autoPaste: true,
+    // Minimal activation-to-paste delay in ms (keep tiny but non-zero for focus to settle)
+    pasteDelayMs: 1,
   },
 });
 
@@ -114,9 +128,7 @@ class NativeClipboardManager {
   }
 
   createTray() {
-    const trayIcon = nativeImage.createFromPath(
-      path.join(__dirname, "assets/note.png")
-    );
+    const trayIcon = nativeImage.createFromPath(path.join(__dirname, "assets/note.png"));
     this.tray = new Tray(trayIcon.resize({ width: 16, height: 16 }));
 
     const contextMenu = Menu.buildFromTemplate([
@@ -215,12 +227,9 @@ class NativeClipboardManager {
 
     // Pin/unpin item
     ipcMain.handle("toggle-pin", (event, itemId) => {
-      const itemIndex = this.clipboardHistory.findIndex(
-        (item) => item.id === itemId
-      );
+      const itemIndex = this.clipboardHistory.findIndex((item) => item.id === itemId);
       if (itemIndex !== -1) {
-        this.clipboardHistory[itemIndex].pinned =
-          !this.clipboardHistory[itemIndex].pinned;
+        this.clipboardHistory[itemIndex].pinned = !this.clipboardHistory[itemIndex].pinned;
         this.saveHistory();
         return true;
       }
@@ -229,9 +238,7 @@ class NativeClipboardManager {
 
     // Delete item
     ipcMain.handle("delete-item", (event, itemId) => {
-      const itemIndex = this.clipboardHistory.findIndex(
-        (item) => item.id === itemId
-      );
+      const itemIndex = this.clipboardHistory.findIndex((item) => item.id === itemId);
       if (itemIndex !== -1) {
         this.clipboardHistory.splice(itemIndex, 1);
         this.saveHistory();
@@ -255,9 +262,7 @@ class NativeClipboardManager {
     // Search history
     ipcMain.handle("search-history", (event, query) => {
       if (!query) return this.clipboardHistory;
-      return this.clipboardHistory.filter((item) =>
-        item.content.toLowerCase().includes(query.toLowerCase())
-      );
+      return this.clipboardHistory.filter((item) => item.content.toLowerCase().includes(query.toLowerCase()));
     });
 
     // Recent emojis management
@@ -309,23 +314,33 @@ class NativeClipboardManager {
         }
       }
     });
+
+    // Auto-paste setting
+    ipcMain.handle("get-auto-paste", () => {
+      return store.get("autoPaste", true);
+    });
+
+    ipcMain.handle("set-auto-paste", (event, enabled) => {
+      try {
+        store.set("autoPaste", !!enabled);
+        return true;
+      } catch (e) {
+        return false;
+      }
+    });
+
+    // (auto-paste status IPC removed)
   }
 
   startClipboardWatcher() {
     this.lastClipboardContent = clipboard.readText();
     this.lastClipboardImage = clipboard.readImage();
-    this.lastImageDataURL = this.lastClipboardImage.isEmpty()
-      ? ""
-      : this.lastClipboardImage.toDataURL();
+    this.lastImageDataURL = this.lastClipboardImage.isEmpty() ? "" : this.lastClipboardImage.toDataURL();
 
     this.clipboardWatcher = setInterval(() => {
       // Check for text content
       const currentContent = clipboard.readText();
-      if (
-        currentContent &&
-        currentContent !== this.lastClipboardContent &&
-        currentContent.trim().length > 0
-      ) {
+      if (currentContent && currentContent !== this.lastClipboardContent && currentContent.trim().length > 0) {
         this.addToHistory({
           type: "text",
           content: currentContent,
@@ -342,10 +357,7 @@ class NativeClipboardManager {
         const imageDataURL = currentImage.toDataURL();
 
         // Check if this is a new image (compare data URLs)
-        if (
-          imageDataURL !== this.lastImageDataURL &&
-          imageDataURL.length > 100
-        ) {
+        if (imageDataURL !== this.lastImageDataURL && imageDataURL.length > 100) {
           this.addToHistory({
             type: "image",
             content: imageDataURL,
@@ -366,75 +378,24 @@ class NativeClipboardManager {
       this.activeWindowTracker = setInterval(() => {
         // Only track if our clipboard window is not active
         if (!this.mainWindow || !this.mainWindow.isFocused()) {
-          exec(
-            "xdotool getactivewindow getwindowgeometry --shell",
-            (err, stdout) => {
-              if (!err && stdout) {
-                const lines = stdout.trim().split("\n");
-                const windowInfo = {};
+          exec("xdotool getactivewindow getwindowgeometry --shell", (err, stdout) => {
+            if (!err && stdout) {
+              const lines = stdout.trim().split("\n");
+              const windowInfo = {};
 
-                for (const line of lines) {
-                  if (line.startsWith("X="))
-                    windowInfo.x = parseInt(line.split("=")[1]);
-                  else if (line.startsWith("Y="))
-                    windowInfo.y = parseInt(line.split("=")[1]);
-                  else if (line.startsWith("WIDTH="))
-                    windowInfo.width = parseInt(line.split("=")[1]);
-                  else if (line.startsWith("HEIGHT="))
-                    windowInfo.height = parseInt(line.split("=")[1]);
-                }
+              for (const line of lines) {
+                if (line.startsWith("X=")) windowInfo.x = parseInt(line.split("=")[1]);
+                else if (line.startsWith("Y=")) windowInfo.y = parseInt(line.split("=")[1]);
+                else if (line.startsWith("WIDTH=")) windowInfo.width = parseInt(line.split("=")[1]);
+                else if (line.startsWith("HEIGHT=")) windowInfo.height = parseInt(line.split("=")[1]);
+              }
 
-                // Only update if we got valid data and it's not the full screen
-                if (
-                  windowInfo.x !== undefined &&
-                  windowInfo.y !== undefined &&
-                  !(
-                    windowInfo.x === 0 &&
-                    windowInfo.y === 0 &&
-                    windowInfo.width >= 1920
-                  )
-                ) {
-                  this.lastActiveWindowInfo = windowInfo;
-                }
+              // Only update if we got valid data
+              if (windowInfo.x !== undefined && windowInfo.y !== undefined) {
+                this.lastActiveWindowInfo = windowInfo;
               }
             }
-          );
-        }
-      }, 1000);
-    }
-  }
-
-  startActiveWindowTracker() {
-    if (!isWaylandSession()) {
-      // Track active window info every 1 second (less frequent than clipboard)
-      this.activeWindowTracker = setInterval(() => {
-        // Only track if our clipboard window is not active
-        if (!this.mainWindow || !this.mainWindow.isFocused()) {
-          exec(
-            "xdotool getactivewindow getwindowgeometry --shell",
-            (err, stdout) => {
-              if (!err && stdout) {
-                const lines = stdout.trim().split("\n");
-                const windowInfo = {};
-
-                for (const line of lines) {
-                  if (line.startsWith("X="))
-                    windowInfo.x = parseInt(line.split("=")[1]);
-                  else if (line.startsWith("Y="))
-                    windowInfo.y = parseInt(line.split("=")[1]);
-                  else if (line.startsWith("WIDTH="))
-                    windowInfo.width = parseInt(line.split("=")[1]);
-                  else if (line.startsWith("HEIGHT="))
-                    windowInfo.height = parseInt(line.split("=")[1]);
-                }
-
-                // Only update if we got valid data
-                if (windowInfo.x !== undefined && windowInfo.y !== undefined) {
-                  this.lastActiveWindowInfo = windowInfo;
-                }
-              }
-            }
-          );
+          });
         }
       }, 1000);
     }
@@ -442,9 +403,7 @@ class NativeClipboardManager {
 
   addToHistory(item) {
     // Remove if already exists (compare content)
-    this.clipboardHistory = this.clipboardHistory.filter(
-      (existingItem) => existingItem.content !== item.content
-    );
+    this.clipboardHistory = this.clipboardHistory.filter((existingItem) => existingItem.content !== item.content);
 
     // Add to beginning
     this.clipboardHistory.unshift(item);
@@ -457,10 +416,7 @@ class NativeClipboardManager {
 
     // Notify renderer
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
-      this.mainWindow.webContents.send(
-        "clipboard-updated",
-        this.clipboardHistory
-      );
+      this.mainWindow.webContents.send("clipboard-updated", this.clipboardHistory);
     }
   }
 
@@ -476,31 +432,46 @@ class NativeClipboardManager {
         clipboard.writeText(item.content);
       }
 
-      // Always hide window after paste
+      const autoPaste = store.get("autoPaste", true);
+      if (!autoPaste) {
+        // Only copy to clipboard and hide, no key simulation
+        this.hideWindow();
+        return resolve(true);
+      }
+
+      // Always hide window before pasting
       this.hideWindow();
 
-      const delayMs = 1; // Ultra-fast paste response
-
-      const runPasteSequence = () => {
+      const runPasteSequence = (x11PasteCombo = "ctrl+v") => {
         const wayland = isWaylandSession();
-        const commands = [];
 
-        if (wayland) {
-          commands.push("wtype -M ctrl v -m ctrl");
-          if (item.type !== "image") {
-            const textArg = shellEscape(item.content);
-            commands.push(`wtype --delay 0 ${textArg}`); // Removed delay
+        // Build candidate commands depending on the session type
+        const buildCommands = () => {
+          const cmds = [];
+          if (wayland) {
+            // Correct Wayland paste using wtype: send Ctrl+V
+            cmds.push("wtype -k ctrl+v");
+            // Fallback: type the text directly (for text only)
+            if (item.type !== "image") {
+              const textArg = shellEscape(item.content);
+              // Use `--` to prevent text beginning with dash being parsed as options
+              cmds.push(`wtype -- ${textArg}`);
+            }
+          } else {
+            // X11: try appropriate paste combo first
+            cmds.push(`xdotool key --clearmodifiers ${x11PasteCombo}`);
+            if (item.type !== "image") {
+              const textArg = shellEscape(item.content);
+              // Type text directly as fallback
+              cmds.push(`xdotool type --clearmodifiers --delay 0 ${textArg}`);
+              // Another fallback: pipe clipboard to xdotool
+              cmds.push("xclip -selection clipboard -o | xdotool type --clearmodifiers --file -");
+            }
           }
-        } else {
-          commands.push("xdotool key --clearmodifiers ctrl+v");
-          if (item.type !== "image") {
-            const textArg = shellEscape(item.content);
-            commands.push(`xdotool type --clearmodifiers --delay 0 ${textArg}`); // Removed delay
-            commands.push(
-              "xclip -selection clipboard -o | xdotool type --clearmodifiers --file -"
-            );
-          }
-        }
+          return cmds;
+        };
+
+        const commands = buildCommands();
 
         tryCommandsSequentially(commands, () => {
           this.lastActiveWindowId = null;
@@ -509,12 +480,50 @@ class NativeClipboardManager {
       };
 
       // Execute paste immediately with minimal delay
-      if (!isWaylandSession() && this.lastActiveWindowId) {
-        exec(`xdotool windowactivate --sync ${this.lastActiveWindowId}`, () => {
+      const waylandSession = isWaylandSession();
+
+      const proceed = () => {
+        if (!waylandSession && this.lastActiveWindowId) {
+          // Decide which paste combo to send based on window title (prefer cached to avoid extra spawn)
+          const cachedTitle = this.lastActiveWindowTitle || "";
+          const useCached = cachedTitle && typeof cachedTitle === "string";
+          const doPaste = (title) => {
+            const combo = inferPasteComboByTitle(title);
+            // Activate previous window without blocking; then paste almost immediately
+            exec(`xdotool windowactivate ${this.lastActiveWindowId}`);
+            const delayMs = Math.max(0, Number(store.get("pasteDelayMs", 1)) || 0);
+            setTimeout(() => runPasteSequence(combo), delayMs);
+          };
+          if (useCached) {
+            doPaste(cachedTitle);
+          } else {
+            getWindowNameX11(this.lastActiveWindowId, (err, title) => {
+              doPaste(title || "");
+            });
+          }
+        } else {
           runPasteSequence();
+        }
+      };
+
+      // Ensure required tools exist; otherwise, gracefully fall back to copy-only
+      if (waylandSession) {
+        hasCommand("wtype", (ok) => {
+          if (!ok) {
+            // Missing wtype; we've already placed content on clipboard, so just resolve
+            console.warn("Auto-paste disabled: 'wtype' is not installed.");
+            return resolve(true);
+          }
+          proceed();
         });
       } else {
-        runPasteSequence();
+        hasCommand("xdotool", (ok) => {
+          if (!ok) {
+            console.warn("Auto-paste disabled: 'xdotool' is not installed.");
+            return resolve(true);
+          }
+          proceed();
+        });
       }
     });
   }
@@ -533,10 +542,7 @@ class NativeClipboardManager {
     this.saveHistory();
 
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
-      this.mainWindow.webContents.send(
-        "clipboard-updated",
-        this.clipboardHistory
-      );
+      this.mainWindow.webContents.send("clipboard-updated", this.clipboardHistory);
     }
   }
 
@@ -605,83 +611,69 @@ class NativeClipboardManager {
         exec("xdotool getwindowfocus", { timeout: 1000 }, (err, stdout) => {
           if (!err && stdout) {
             const windowId = stdout.trim();
+            // Remember previously focused window so we can restore focus before pasting
+            this.lastActiveWindowId = windowId || null;
             // Get window name to verify it's VS Code
-            exec(
-              `xdotool getwindowname ${windowId}`,
-              { timeout: 1000 },
-              (err2, windowName) => {
-                const name = windowName ? windowName.trim() : "Unknown";
+            exec(`xdotool getwindowname ${windowId}`, { timeout: 1000 }, (err2, windowName) => {
+              const name = windowName ? windowName.trim() : "Unknown";
+              this.lastActiveWindowTitle = name;
 
-                // If it's VS Code, use mouse position (which should be near text cursor)
-                if (
-                  name.includes("Visual Studio Code") ||
-                  name.includes("Code")
-                ) {
-                  const cursorPoint = screen.getCursorScreenPoint();
+              // If it's VS Code, use mouse position (which should be near text cursor)
+              if (name.includes("Visual Studio Code") || name.includes("Code")) {
+                const cursorPoint = screen.getCursorScreenPoint();
 
-                  // Position popup near mouse cursor within VS Code
-                  let x = cursorPoint.x + 15;
-                  let y = cursorPoint.y + 15;
+                // Position popup near mouse cursor within VS Code
+                let x = cursorPoint.x + 15;
+                let y = cursorPoint.y + 15;
 
-                  // Keep window within screen bounds
-                  if (x + windowBounds.width > width) {
-                    x = cursorPoint.x - windowBounds.width - 15;
-                  }
-                  if (y + windowBounds.height > height) {
-                    y = cursorPoint.y - windowBounds.height - 15;
-                  }
-
-                  // Ensure minimum distance from screen edges
-                  x = Math.max(
-                    10,
-                    Math.min(x, width - windowBounds.width - 10)
-                  );
-                  y = Math.max(
-                    10,
-                    Math.min(y, height - windowBounds.height - 10)
-                  );
-
-                  this.mainWindow.setPosition(x, y);
-                  if (callback) callback();
-                } else {
-                  // For non-VS Code applications, also use cursor position
-                  const cursorPoint = screen.getCursorScreenPoint();
-
-                  // Position popup near mouse cursor
-                  let x = cursorPoint.x + 15;
-                  let y = cursorPoint.y + 15;
-
-                  // Keep window within screen bounds
-                  if (x + windowBounds.width > width) {
-                    x = cursorPoint.x - windowBounds.width - 15;
-                  }
-                  if (y + windowBounds.height > height) {
-                    y = cursorPoint.y - windowBounds.height - 15;
-                  }
-
-                  // Ensure minimum distance from screen edges
-                  x = Math.max(
-                    10,
-                    Math.min(x, width - windowBounds.width - 10)
-                  );
-                  y = Math.max(
-                    10,
-                    Math.min(y, height - windowBounds.height - 10)
-                  );
-
-                  this.mainWindow.setPosition(x, y);
-                  if (callback) callback();
+                // Keep window within screen bounds
+                if (x + windowBounds.width > width) {
+                  x = cursorPoint.x - windowBounds.width - 15;
                 }
+                if (y + windowBounds.height > height) {
+                  y = cursorPoint.y - windowBounds.height - 15;
+                }
+
+                // Ensure minimum distance from screen edges
+                x = Math.max(10, Math.min(x, width - windowBounds.width - 10));
+                y = Math.max(10, Math.min(y, height - windowBounds.height - 10));
+
+                this.mainWindow.setPosition(x, y);
+                if (callback) callback();
+              } else {
+                // For non-VS Code applications, also use cursor position
+                const cursorPoint = screen.getCursorScreenPoint();
+
+                // Position popup near mouse cursor
+                let x = cursorPoint.x + 15;
+                let y = cursorPoint.y + 15;
+
+                // Keep window within screen bounds
+                if (x + windowBounds.width > width) {
+                  x = cursorPoint.x - windowBounds.width - 15;
+                }
+                if (y + windowBounds.height > height) {
+                  y = cursorPoint.y - windowBounds.height - 15;
+                }
+
+                // Ensure minimum distance from screen edges
+                x = Math.max(10, Math.min(x, width - windowBounds.width - 10));
+                y = Math.max(10, Math.min(y, height - windowBounds.height - 10));
+
+                this.mainWindow.setPosition(x, y);
+                if (callback) callback();
               }
-            );
+            });
           } else {
             // xdotool failed (likely during startup), fallback to cursor position
+            this.lastActiveWindowId = null;
             this.positionAtPointer();
             if (callback) callback();
           }
         });
       } else {
         // On Wayland, fallback to pointer position
+        this.lastActiveWindowId = null;
         this.positionAtPointer();
         if (callback) callback();
       }
